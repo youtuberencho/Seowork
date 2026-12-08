@@ -42,7 +42,7 @@ PUBLISH_HOUR_IST = int(os.environ.get("PUBLISH_HOUR_IST", "9"))
 MIN_PENDING = int(os.environ.get("MIN_PENDING", "10"))
 DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
 
-CSV_FIELDS = ["id", "cluster", "role", "keyword", "location", "intent", "status", "post_id", "publish_date", "url"]
+CSV_FIELDS = ["id", "cluster", "role", "keyword", "location", "intent", "status", "post_id", "publish_date", "url", "attempts"]
 
 BUSINESS = """The Nextwork (thenextwork.in) is a digital marketing agency at Imperial Plaza,
 near Darjeeling Restaurant, Jamalpur, Aligarh, Uttar Pradesh, India. Phone/WhatsApp +91-7300900163,
@@ -84,7 +84,7 @@ def llm_json(system: str, prompt: str, schema: dict) -> dict:
         for attempt in range(3):
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, json=body, timeout=600)
+                headers={"x-goog-api-key": clean_secret(os.environ["GEMINI_API_KEY"])}, json=body, timeout=600)
             if r.status_code in (429, 500, 503):
                 last_err = f"{model}: {r.status_code} {r.text[:200]}"
                 time.sleep(20 * (attempt + 1))
@@ -315,8 +315,10 @@ def scheduled_dates() -> set[dt.date]:
     for status in ("future", "publish"):
         r = wp("GET", "posts", params={"status": status, "per_page": 100,
                                        "after": (dt.datetime.now(IST) - dt.timedelta(days=1)).isoformat(),
-                                       "_fields": "id,date_gmt"})
+                                       "_fields": "id,date_gmt,slug"})
         for p in r.json():
+            if p.get("slug") == "hello-world":  # WordPress default post is not a real blog post
+                continue
             gmt = dt.datetime.fromisoformat(p["date_gmt"]).replace(tzinfo=dt.timezone.utc)
             dates.add(gmt.astimezone(IST).date())
     return dates
@@ -348,13 +350,19 @@ def internal_link_targets(rows: list[dict], kw: dict) -> str:
 
 
 # --------------------------------------------------------------------------- images
+def clean_secret(value: str) -> str:
+    """Secrets pasted with extra lines or spaces: keep the longest token-like piece."""
+    parts = [p for p in re.split(r"\s+", value.strip()) if p and p.lower() != "bearer"]
+    return max(parts, key=len) if parts else ""
+
+
 def generate_image(prompt: str) -> bytes:
     """Cloudflare Workers AI FLUX.1 schnell (free daily allowance covers several images a day)."""
     full = prompt + " Photorealistic or clean modern illustration, no text, no letters, no logos, no watermark."
     r = requests.post(
-        f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CF_ACCOUNT_ID']}/ai/run/"
+        f"https://api.cloudflare.com/client/v4/accounts/{clean_secret(os.environ['CF_ACCOUNT_ID'])}/ai/run/"
         + os.environ.get("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
-        headers={"Authorization": f"Bearer {os.environ['CF_API_TOKEN']}"},
+        headers={"Authorization": f"Bearer {clean_secret(os.environ['CF_API_TOKEN'])}"},
         json={"prompt": full[:2000], "steps": 6}, timeout=300)
     if r.status_code >= 400:
         raise RuntimeError(f"Cloudflare image error {r.status_code}: {r.text[:300]}")
@@ -507,7 +515,9 @@ def main() -> int:
         except Exception as e:  # keep going so one bad keyword does not block the day
             failures += 1
             print(f"FAILED for {kw['keyword']}: {e}", file=sys.stderr)
-            kw["status"] = "failed"  # skipped from now on; review failed rows in keywords.csv
+            kw["attempts"] = str(int(kw.get("attempts") or 0) + 1)
+            if int(kw["attempts"]) >= 3:
+                kw["status"] = "failed"  # skipped from now on; review failed rows in keywords.csv
             save_keywords(rows)
     # Any failure fails the workflow so GitHub emails an alert. The buffer covers the gap.
     return 1 if failures else 0
