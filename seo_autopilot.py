@@ -507,14 +507,18 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
         print("DRY_RUN: saved draft JSON, nothing uploaded")
         return
 
-    feat_bytes = generate_image(post["featured_image_prompt"])
-    featured = upload_image(feat_bytes, f"{post['slug']}.webp", post["featured_image_alt"], post["title"])
     content = post["content_html"]
-    for i, im in enumerate(post["inline_images"], 1):
-        media = upload_image(generate_image(im["prompt"]), f"{post['slug']}-{i}.webp", im["alt"], im["alt"])
-        figure = (f'<figure class="wp-block-image size-large"><img src="{media["source_url"]}" '
-                  f'alt="{im["alt"]}" width="1200" loading="lazy"/></figure>')
-        content = content.replace(im["placeholder"], figure)
+    featured = None
+    try:  # images are nice to have: never miss a day because the image service failed
+        feat_bytes = generate_image(post["featured_image_prompt"])
+        featured = upload_image(feat_bytes, f"{post['slug']}.webp", post["featured_image_alt"], post["title"])
+        for i, im in enumerate(post["inline_images"], 1):
+            media = upload_image(generate_image(im["prompt"]), f"{post['slug']}-{i}.webp", im["alt"], im["alt"])
+            figure = (f'<figure class="wp-block-image size-large"><img src="{media["source_url"]}" '
+                      f'alt="{im["alt"]}" width="1200" loading="lazy"/></figure>')
+            content = content.replace(im["placeholder"], figure)
+    except Exception as e:
+        print(f"WARNING: images skipped for this post: {e}", file=sys.stderr)
     content = re.sub(r"<!--IMG\d-->", "", content) + "\n" + faq_html(post["faqs"])
 
     when = dt.datetime.combine(publish_date, dt.time(PUBLISH_HOUR_IST), IST)
@@ -524,7 +528,7 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
         "date_gmt": when.astimezone(dt.timezone.utc).replace(tzinfo=None).isoformat(),
         "categories": [term_id("categories", post["category"])],
         "tags": [term_id("tags", t) for t in post["tags"][:8]],
-        "featured_media": featured["id"],
+        **({"featured_media": featured["id"]} if featured else {}),
         "meta": {"_yoast_wpseo_focuskw": post["focus_keyphrase"],
                  "_yoast_wpseo_title": post["seo_title"],
                  "_yoast_wpseo_metadesc": post["meta_description"]},
