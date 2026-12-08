@@ -547,6 +547,22 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
     print(f"Scheduled post {created['id']} for {when.isoformat()}")
 
 
+def backfill_featured_images(limit: int = 3) -> None:
+    """Give scheduled posts that were saved without an image (image service was down) a featured image."""
+    try:
+        posts = wp("GET", "posts", params={"status": "future", "per_page": 20,
+                                           "_fields": "id,slug,title,featured_media"}).json()
+        for p in [p for p in posts if not p.get("featured_media")][:limit]:
+            title = re.sub(r"<[^>]+>", "", p["title"]["rendered"])
+            img = generate_image(f"Professional editorial photo for a small-business marketing blog post titled "
+                                 f"'{title}', Indian small business owner context")
+            media = upload_image(img, f"{p['slug']}.webp", title, title)
+            wp("POST", f"posts/{p['id']}", json={"featured_media": media["id"]})
+            print(f"Backfilled featured image for post {p['id']}")
+    except Exception as e:
+        print(f"WARNING: image backfill skipped: {e}", file=sys.stderr)
+
+
 def main() -> int:
     rows = load_keywords()
     if sum(r["status"] == "pending" for r in rows) < MIN_PENDING:
@@ -578,6 +594,8 @@ def main() -> int:
             if int(kw["attempts"]) >= 3:
                 kw["status"] = "failed"  # skipped from now on; review failed rows in keywords.csv
             save_keywords(rows)
+    if not DRY_RUN:
+        backfill_featured_images()
     # Any failure fails the workflow so GitHub emails an alert. The buffer covers the gap.
     return 1 if failures else 0
 
