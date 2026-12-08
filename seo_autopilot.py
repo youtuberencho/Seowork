@@ -63,7 +63,7 @@ SERVICE_PAGES = {
 
 # --------------------------------------------------------------------------- Gemini (free tier)
 GEMINI_MODELS = [m.strip() for m in os.environ.get(
-    "GEMINI_MODELS", "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
+    "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash").split(",") if m.strip()]
 
 
 def _missing_keys(data: dict, schema: dict) -> list[str]:
@@ -287,8 +287,8 @@ Already planned (do not repeat or near-duplicate):
     print(f"Added keywords; pending now {sum(r['status'] == 'pending' for r in rows)}")
 
 
-def pick_keyword(rows: list[dict]) -> dict | None:
-    pending = [r for r in rows if r["status"] == "pending"]
+def pick_keyword(rows: list[dict], skip: set | None = None) -> dict | None:
+    pending = [r for r in rows if r["status"] == "pending" and r["keyword"] not in (skip or set())]
     if not pending:
         return None
     # Pillars first inside each cluster, then file order (the plan's priority order).
@@ -404,35 +404,88 @@ def quality_problems(post: dict) -> list[str]:
     return p
 
 
-def write_post(kw: dict, rows: list[dict], publish_date: dt.date) -> dict:
-    prompt = f"""Write one blog post.
+PLAN_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["title", "seo_title", "meta_description", "slug", "focus_keyphrase", "excerpt",
+                 "category", "tags", "intro_html", "sections", "faqs", "featured_image_prompt",
+                 "featured_image_alt", "inline_images", "sources"],
+    "properties": {
+        **{k: POST_SCHEMA["properties"][k] for k in (
+            "title", "seo_title", "meta_description", "slug", "focus_keyphrase", "excerpt", "category",
+            "tags", "faqs", "featured_image_prompt", "featured_image_alt", "inline_images", "sources")},
+        "intro_html": {"type": "string"},
+        "sections": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["h2", "brief"],
+            "properties": {"h2": {"type": "string"}, "brief": {"type": "string"}}}},
+    },
+}
+SECTION_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["html"],
+                  "properties": {"html": {"type": "string"}}}
 
-Focus keyword: "{kw['keyword']}"
+
+def write_post(kw: dict, rows: list[dict], publish_date: dt.date) -> dict:
+    """Plan first, then write each section in its own call so posts reach full length on free models."""
+    links = internal_link_targets(rows, kw)
+    research = serp_brief(kw["keyword"], kw["location"])
+    base = f"""Focus keyword: "{kw['keyword']}"
 Target location: {kw['location']}
 Search intent: {kw['intent']}
 Cluster: {kw['cluster']} (this post is the {kw['role']} of the cluster)
 Publish date: {publish_date.isoformat()}
 
 Research notes (live data collected today):
-{serp_brief(kw['keyword'], kw['location'])}
+{research}
 
-Study what these results cover and what people search around this topic. Cover the real questions
-behind the related searches, fill what the top results miss, and make the post clearly more useful.
+Allowed internal link URLs:
+{links}"""
+    plan = llm_json(WRITER_SYSTEM, base + """
 
-Allowed internal link URLs (use 3-5 that fit naturally):
-{internal_link_targets(rows, kw)}
+Plan one blog post (do not write the body yet). Study what the results cover and what people search
+around this topic; cover the real questions behind the related searches and what top results miss.
+Return:
+- all SEO fields (seo_title max 60 chars with the keyphrase near the start; meta_description
+  140-155 chars that contains the exact focus keyphrase; slug; tags; one category name)
+- intro_html: 2 short <p> paragraphs (90-130 words) that use the exact focus keyphrase in the first sentence
+- sections: 6-8 H2 sections in a logical order. The last section is "How The Nextwork can help".
+  Each brief says exactly what the section must cover (points, examples, checklist or table).
+  One H2 contains the focus keyphrase.
+- 4-6 FAQs, image prompts and alt texts, 1-2 inline_images with placeholders <!--IMG1-->, <!--IMG2-->
+- sources: URLs from the research notes you relied on (may be empty).""", PLAN_SCHEMA)
 
-Inline image placeholders available: <!--IMG1-->, <!--IMG2-->\nUse at most 2 inline images."""
-    post = llm_json(WRITER_SYSTEM, prompt, POST_SCHEMA)
+    html_parts = [plan["intro_html"]]
+    used_links: set[str] = set()
+    n = len(plan["sections"])
+    for i, sec in enumerate(plan["sections"]):
+        img = ""
+        for j, im in enumerate(plan["inline_images"][:2]):
+            if i == (j + 1) * n // 3:
+                img = f"Place the line {im['placeholder']} on its own line after the first paragraph."
+        cta = ("This is the closing section: add a clear call to action linking to "
+               f"{SERVICE_PAGES['Contact us']} and WhatsApp https://wa.me/917300900163." if i == n - 1 else "")
+        part = llm_json(WRITER_SYSTEM, base + f"""
+
+You are writing ONE section of the post "{plan['title']}".
+Outline of the whole post: {' | '.join(x['h2'] for x in plan['sections'])}
+
+Write the section: <h2>{sec['h2']}</h2>
+It must cover: {sec['brief']}
+
+Rules: return html starting with that <h2>. 230-320 words. Use <p>, <h3>, <ul>/<ol>, or a <table> where it helps.
+Concrete, practical and specific to {kw['location']}; no repetition of other sections; no filler.
+Add at most one natural internal link from the allowed list, preferring ones not used yet
+(already used: {', '.join(sorted(used_links)) or 'none'}). {img} {cta}""", SECTION_SCHEMA)
+        html_parts.append(part["html"])
+        used_links.update(re.findall(rf'href="({re.escape(WP_URL)}[^"]*)"', part["html"]))
+        time.sleep(4)  # stay under free-tier requests-per-minute
+
+    post = {k: plan[k] for k in POST_SCHEMA["required"] if k in plan}
+    post["content_html"] = "\n".join(html_parts)
+    kp = post["focus_keyphrase"].lower()
+    if kp not in post["meta_description"].lower():  # repair in code instead of another model call
+        post["meta_description"] = (post["focus_keyphrase"][:1].upper() + post["focus_keyphrase"][1:] + ": " + post["meta_description"])[:155]
     problems = quality_problems(post)
     if problems:
-        print("Quality gate failed, asking for a fix:", problems)
-        fix = (prompt + "\n\nYour previous draft had these problems; return a corrected full post:\n- "
-               + "\n- ".join(problems) + "\n\nPrevious draft JSON:\n" + json.dumps(post))
-        post = llm_json(WRITER_SYSTEM, fix, POST_SCHEMA)
-        problems = quality_problems(post)
-        if problems:
-            raise RuntimeError(f"Post still fails quality gate: {problems}")
+        raise RuntimeError(f"Post fails quality gate: {problems}")
     return post
 
 
@@ -505,11 +558,13 @@ def main() -> int:
     print(f"Buffer: {BUFFER_DAYS - len(missing)}/{BUFFER_DAYS} days filled; filling {missing[:MAX_NEW_PER_RUN]}")
 
     failures = 0
+    tried: set[str] = set()
     for day in missing[:MAX_NEW_PER_RUN]:
-        kw = pick_keyword(rows)
+        kw = pick_keyword(rows, tried)
         if not kw:
             print("No pending keywords left")
             break
+        tried.add(kw["keyword"])
         try:
             publish(kw, rows, day)
         except Exception as e:  # keep going so one bad keyword does not block the day
