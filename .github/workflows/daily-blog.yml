@@ -1,0 +1,43 @@
+name: Daily SEO blog
+
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 06:00 IST every day
+    - cron: "30 12 * * *"  # 18:00 IST backup run (fills any gap the morning run missed)
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-blog
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Fill the blog schedule
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          WP_URL: ${{ vars.WP_URL || 'https://thenextwork.in' }}
+          WP_USER: ${{ secrets.WP_USER }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+          BUFFER_DAYS: "7"
+          MAX_NEW_PER_RUN: "2"
+        run: python seo_autopilot.py
+      - name: Save keyword progress
+        if: always()
+        run: |
+          git config user.name "seo-autopilot"
+          git config user.email "seo-autopilot@users.noreply.github.com"
+          git add keywords.csv published.json
+          git diff --cached --quiet || (git commit -m "Update blog schedule progress" && git push)
