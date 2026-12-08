@@ -1,5 +1,5 @@
 id,cluster,role,keyword,location,intent,status,post_id,publish_date,url,attempts
-1,Aligarh digital marketing,pillar,digital marketing for small business in Aligarh,Aligarh,local,pending,,,,1
+1,Aligarh digital marketing,pillar,digital marketing for small business in Aligarh,Aligarh,local,done,22,2026-12-09,https://thenextwork.in/digital-marketing-small-business-aligarh/,1
 2,Aligarh digital marketing,support,website development cost in Aligarh,Aligarh,commercial,pending,,,,
 3,Aligarh digital marketing,support,how to rank business on Google Maps in Aligarh,Aligarh,informational,pending,,,,
 4,Aligarh digital marketing,support,how to choose an SEO company in Aligarh,Aligarh,commercial,pending,,,,
@@ -7,7 +7,7 @@ id,cluster,role,keyword,location,intent,status,post_id,publish_date,url,attempts
 6,Aligarh digital marketing,support,admission marketing ideas for coaching institutes in Aligarh,Aligarh,informational,pending,,,,
 7,Aligarh digital marketing,support,Instagram marketing for restaurants and cafes in Aligarh,Aligarh,informational,pending,,,,
 8,Aligarh digital marketing,support,social media management packages in Aligarh,Aligarh,commercial,pending,,,,
-9,Service guides,pillar,SEO cost in India for small businesses,India,commercial,pending,,,,1
+9,Service guides,pillar,SEO cost in India for small businesses,India,commercial,done,23,2026-12-10,https://thenextwork.in/seo-cost-india-small-businesses/,1
 10,Service guides,support,Google Ads vs Meta Ads for local business,India,informational,pending,,,,
 11,Service guides,support,reel ideas for local businesses,India,informational,pending,,,,
 12,Dubai UAE,pillar,affordable digital marketing for small businesses in Dubai,Dubai,commercial,pending,,,,
