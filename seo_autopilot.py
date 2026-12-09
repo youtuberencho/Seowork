@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 import requests
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent
 KEYWORDS_CSV = ROOT / "keywords.csv"
@@ -450,6 +450,88 @@ def photo_figure(url: str, alt: str, credit: str) -> str:
             f'loading="lazy"/><figcaption class="wp-element-caption">{credit}</figcaption></figure>')
 
 
+FONT_CANDIDATES = [str(ROOT / "Poppins-Bold.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+
+
+def _font(size: int):
+    for f in FONT_CANDIDATES:
+        if os.path.exists(f):
+            return ImageFont.truetype(f, size)
+    return ImageFont.load_default(size)
+
+
+def _wrap(draw, text: str, font, max_w: int) -> list[str]:
+    lines, cur = [], ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if draw.textlength(trial, font=font) <= max_w:
+            cur = trial
+        else:
+            if cur:
+                lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def title_image(photo: bytes, title: str) -> bytes:
+    """Featured image: the real photo with the blog title (English) in clean bold type over a dark gradient."""
+    W, H = 1280, 720
+    img = Image.open(io.BytesIO(photo)).convert("RGB")
+    scale = max(W / img.width, H / img.height)
+    img = img.resize((int(img.width * scale) + 1, int(img.height * scale) + 1))
+    left, top = (img.width - W) // 2, (img.height - H) // 2
+    img = img.crop((left, top, left + W, top + H))
+    # gradient from transparent (top) to dark (bottom) for readable text
+    grad = Image.new("L", (1, H))
+    for y in range(H):
+        grad.putpixel((0, y), int(235 * max(0.0, (y - H * 0.25) / (H * 0.75)) ** 1.1))
+    shade = Image.new("RGB", (W, H), (10, 14, 24))
+    img = Image.composite(shade, img, grad.resize((W, H)))
+    draw = ImageDraw.Draw(img)
+    pad = 64
+    clean = re.sub(r"\s+", " ", title).strip()
+    for size in (64, 58, 52, 46, 42, 38):
+        font = _font(size)
+        lines = _wrap(draw, clean, font, W - 2 * pad)
+        if len(lines) <= 3:
+            break
+    line_h = int(size * 1.22)
+    y = H - pad - line_h * len(lines) - 20
+    draw.rectangle((pad, y - 34, pad + 90, y - 26), fill=(255, 196, 0))  # accent bar
+    for line in lines:
+        draw.text((pad + 2, y + 2), line, font=font, fill=(0, 0, 0))
+        draw.text((pad, y), line, font=font, fill=(255, 255, 255))
+        y += line_h
+    draw.text((pad, H - pad + 4), "thenextwork.in", font=_font(24), fill=(255, 196, 0))
+    out = io.BytesIO()
+    img.save(out, "WEBP", quality=85, method=6)
+    return out.getvalue()
+
+
+def retitle_featured_images() -> None:
+    """One-off: put the post title on the featured image of every post that does not have it yet."""
+    done_file = ROOT / "titled_posts.json"
+    done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
+    posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 50, "context": "edit",
+                                       "_fields": "id,slug,title,featured_media"}).json()
+    for p in posts:
+        if p["slug"] == "hello-world" or p["id"] in done or not p.get("featured_media"):
+            continue
+        try:
+            media = wp("GET", f"media/{p['featured_media']}", params={"_fields": "source_url,alt_text"}).json()
+            title = p["title"]["raw"]
+            data = title_image(http_get(media["source_url"]).content, title)
+            new = upload_image(data, f"{p['slug']}-title.webp", media.get("alt_text") or title, title)
+            wp("POST", f"posts/{p['id']}", json={"featured_media": new["id"]})
+            done.add(p["id"])
+            done_file.write_text(json.dumps(sorted(done)))
+            print(f"Title added to featured image of post {p['id']}")
+        except Exception as e:
+            print(f"WARNING: could not retitle post {p['id']}: {e}", file=sys.stderr)
+
+
 QUERY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"],
                 "properties": {"query": {"type": "string"}}}
 
@@ -591,6 +673,7 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
     featured = None
     try:  # images are nice to have: never miss a day because the image service failed
         feat_bytes, _ = get_photo(post["featured_image_prompt"])
+        feat_bytes = title_image(feat_bytes, post["title"])
         featured = upload_image(feat_bytes, f"{post['slug']}.webp", post["featured_image_alt"], post["title"])
         for i, im in enumerate(post["inline_images"], 1):
             data, credit = get_photo(im["prompt"])
@@ -613,6 +696,10 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
                  "_yoast_wpseo_metadesc": post["meta_description"]},
     }
     created = wp("POST", "posts", json=body).json()
+    if featured:
+        tf = ROOT / "titled_posts.json"
+        titled = set(json.loads(tf.read_text())) if tf.exists() else set()
+        tf.write_text(json.dumps(sorted(titled | {created["id"]})))
     saved = wp("GET", f"posts/{created['id']}", params={"context": "edit", "_fields": "meta"}).json()
     if saved.get("meta", {}).get("_yoast_wpseo_focuskw") != post["focus_keyphrase"]:
         print("WARNING: Yoast fields were not saved. Check the WPCode 'Yoast API fields' snippet.", file=sys.stderr)
@@ -634,7 +721,7 @@ def backfill_featured_images(limit: int = 3) -> None:
         for p in [p for p in posts if not p.get("featured_media")][:limit]:
             title = re.sub(r"<[^>]+>", "", p["title"]["rendered"])
             data, _ = get_photo(photo_query(title))
-            media = upload_image(data, f"{p['slug']}.webp", title, title)
+            media = upload_image(title_image(data, title), f"{p['slug']}.webp", title, title)
             wp("POST", f"posts/{p['id']}", json={"featured_media": media["id"]})
             print(f"Backfilled featured image for post {p['id']}")
     except Exception as e:
@@ -672,6 +759,9 @@ def replace_all_images() -> None:
 def main() -> int:
     if os.environ.get("REPLACE_IMAGES") == "true":
         replace_all_images()
+        return 0
+    if os.environ.get("TITLE_IMAGES") == "true":
+        retitle_featured_images()
         return 0
     rows = load_keywords()
     if sum(r["status"] == "pending" for r in rows) < MIN_PENDING:
