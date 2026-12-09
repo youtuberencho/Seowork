@@ -550,7 +550,7 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
 def backfill_featured_images(limit: int = 3) -> None:
     """Give scheduled posts that were saved without an image (image service was down) a featured image."""
     try:
-        posts = wp("GET", "posts", params={"status": "future", "per_page": 20,
+        posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 30,
                                            "_fields": "id,slug,title,featured_media"}).json()
         for p in [p for p in posts if not p.get("featured_media")][:limit]:
             title = re.sub(r"<[^>]+>", "", p["title"]["rendered"])
