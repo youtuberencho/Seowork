@@ -393,23 +393,36 @@ fits_query: true if it reasonably matches the query. Return only JSON: {json.dum
     return False
 
 
+def http_get(url: str, **kw) -> requests.Response:
+    for attempt in range(4):
+        try:
+            r = requests.get(url, timeout=90, **kw)
+            if r.status_code < 500 and r.status_code != 429:
+                r.raise_for_status()
+                return r
+        except (requests.ConnectionError, requests.Timeout):
+            pass
+        time.sleep(10 * (attempt + 1))
+    raise RuntimeError(f"GET failed after retries: {url.split('?')[0]}")
+
+
 def get_photo(query: str) -> tuple[bytes, str]:
     """A real, unused stock photo from Pixabay for `query`, as WebP bytes plus a credit line."""
     used = set(json.loads(USED_PHOTOS.read_text())) if USED_PHOTOS.exists() else set()
     words = query.split()
     queries = [query, " ".join(words[:2]), words[0] + " business" if words else "small business"]
     for q in dict.fromkeys(queries):
-        r = requests.get("https://pixabay.com/api/", params={
+        r = http_get("https://pixabay.com/api/", params={
             "key": clean_secret(os.environ["PIXABAY_API_KEY"]), "q": q[:100], "image_type": "photo",
             "orientation": "horizontal", "safesearch": "true", "min_width": 1200, "per_page": 30,
-            "order": "popular"}, timeout=30)
+            "order": "popular"})
         r.raise_for_status()
         checked = 0
         for hit in r.json().get("hits", []):
             tags = hit.get("tags", "").lower()
             if hit["id"] in used or "ai generated" in tags or "generated" in tags or "render" in tags:
                 continue
-            raw = requests.get(hit["largeImageURL"], timeout=60).content
+            raw = http_get(hit["largeImageURL"]).content
             img = Image.open(io.BytesIO(raw)).convert("RGB")
             small = io.BytesIO()
             img.copy().resize((768, int(768 * img.height / img.width))).save(small, "JPEG", quality=80)
@@ -632,8 +645,10 @@ def replace_all_images() -> None:
     """One-off: swap every featured and inline image on blog posts for real Pixabay photos."""
     posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 50, "context": "edit",
                                        "_fields": "id,slug,title,content"}).json()
+    done_file = ROOT / "replaced_posts.json"
+    done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
     for p in posts:
-        if p["slug"] == "hello-world":
+        if p["slug"] == "hello-world" or p["id"] in done:
             continue
         title = p["title"]["raw"]
         content = p["content"]["raw"]
@@ -648,6 +663,8 @@ def replace_all_images() -> None:
                 content = content.replace(fig, photo_figure(media["source_url"], alt, credit))
             wp("POST", f"posts/{p['id']}", json={"featured_media": featured["id"], "content": content})
             print(f"Replaced images on post {p['id']} ({len(figures)} inline)")
+            done.add(p["id"])
+            done_file.write_text(json.dumps(sorted(done)))
         except Exception as e:
             print(f"WARNING: could not replace images on post {p['id']}: {e}", file=sys.stderr)
 

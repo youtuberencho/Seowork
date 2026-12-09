@@ -44,5 +44,5 @@ jobs:
         run: |
           git config user.name "seo-autopilot"
           git config user.email "seo-autopilot@users.noreply.github.com"
-          git add keywords.csv published.json used_photos.json 2>/dev/null || git add keywords.csv published.json
+          git add -A keywords.csv published.json used_photos.json replaced_posts.json 2>/dev/null || git add keywords.csv published.json
           git diff --cached --quiet || (git commit -m "Update blog schedule progress" && git push)
