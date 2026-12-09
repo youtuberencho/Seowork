@@ -4,13 +4,13 @@ Every run:
   1. Keeps the WordPress schedule filled BUFFER_DAYS ahead (one post per day).
   2. For each empty day: pick next keyword from keywords.csv -> free search research
      (DuckDuckGo results + Google autocomplete) -> Gemini (free tier) writes the post as JSON
-     -> quality gate -> Cloudflare Workers AI (free tier) makes images -> upload to WordPress
+     -> quality gate -> real Pixabay photos (checked by Gemini) -> upload to WordPress
      with Yoast fields, internal links and FAQ schema -> schedule it for that day.
   3. When fewer than MIN_PENDING keywords are left, new long-tail keywords are found from
      autocomplete data and appended to keywords.csv.
 
 Env vars (GitHub Secrets):
-  GEMINI_API_KEY, CF_ACCOUNT_ID, CF_API_TOKEN, WP_URL, WP_USER, WP_APP_PASSWORD
+  GEMINI_API_KEY, PIXABAY_API_KEY, WP_URL, WP_USER, WP_APP_PASSWORD
 Optional: BUFFER_DAYS (7), MAX_NEW_PER_RUN (2), PUBLISH_HOUR_IST (9), DRY_RUN (0), GEMINI_MODELS
 """
 from __future__ import annotations
@@ -212,9 +212,10 @@ Writing rules:
 - Put the inline image placeholders exactly as given (e.g. <!--IMG1-->) on their own line
   where an image helps the reader. Provide 1-2 inline images.
 - Do NOT include the FAQ in content_html; return 4-6 FAQs separately in faqs (short, direct answers).
-- Image prompts: describe a realistic, professional editorial photo or clean illustration that
-  fits the section, with no text, logos, or watermarks in the image. Alt text describes the image
-  and naturally includes the topic (not stuffed).
+- Image prompts (featured_image_prompt and inline_images[].prompt) are SHORT English stock-photo
+  search queries of 2-4 concrete words for a real photograph, e.g. "shop owner smartphone",
+  "business meeting laptop", "restaurant owner counter". No abstract concepts, no "illustration".
+  Alt text describes what a real photo of that scene shows and naturally includes the topic.
 """
 
 KEYWORD_SCHEMA = {
@@ -356,28 +357,94 @@ def clean_secret(value: str) -> str:
     return max(parts, key=len) if parts else ""
 
 
-def generate_image(prompt: str) -> bytes:
-    """Cloudflare Workers AI FLUX.1 schnell (free daily allowance covers several images a day)."""
-    full = prompt + " Photorealistic or clean modern illustration, no text, no letters, no logos, no watermark."
-    r = requests.post(
-        f"https://api.cloudflare.com/client/v4/accounts/{clean_secret(os.environ['CF_ACCOUNT_ID'])}/ai/run/"
-        + os.environ.get("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
-        headers={"Authorization": f"Bearer {clean_secret(os.environ['CF_API_TOKEN'])}"},
-        json={"prompt": full[:2000], "steps": 6}, timeout=300)
-    if r.status_code >= 400:
-        raise RuntimeError(f"Cloudflare image error {r.status_code}: {r.text[:300]}")
-    raw = base64.b64decode(r.json()["result"]["image"])
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
-    # crop to 16:9 for blog headers, then compress to WebP
-    w, h = img.size
-    target_h = int(w * 9 / 16)
-    if h > target_h:
-        top = (h - target_h) // 2
-        img = img.crop((0, top, w, top + target_h))
-    img.thumbnail((1200, 1200))
-    out = io.BytesIO()
-    img.save(out, "WEBP", quality=80, method=6)
-    return out.getvalue()
+USED_PHOTOS = ROOT / "used_photos.json"
+PHOTO_CHECK_SCHEMA = {"type": "object", "additionalProperties": False,
+                      "required": ["looks_ai_generated", "has_non_english_text", "is_real_photo", "fits_query"],
+                      "properties": {"looks_ai_generated": {"type": "boolean"},
+                                     "has_non_english_text": {"type": "boolean"},
+                                     "is_real_photo": {"type": "boolean"},
+                                     "fits_query": {"type": "boolean"}}}
+
+
+def photo_ok(jpeg: bytes, query: str) -> bool:
+    """Gemini looks at the photo: real camera photo, not AI-looking, only English text (or none)."""
+    body = {"contents": [{"role": "user", "parts": [
+        {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}},
+        {"text": f"""Check this image for a business blog. Search query was: "{query}".
+Answer strictly. looks_ai_generated: true if it shows any sign of AI generation (waxy skin, odd hands,
+garbled text, too-perfect CGI look). has_non_english_text: true if any visible writing is not English.
+is_real_photo: true only for a genuine camera photograph (not illustration, 3D render or vector).
+fits_query: true if it reasonably matches the query. Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
+    for model in GEMINI_MODELS:
+        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                          headers={"x-goog-api-key": clean_secret(os.environ["GEMINI_API_KEY"])},
+                          json=body, timeout=120)
+        if r.status_code != 200:
+            time.sleep(5)
+            continue
+        try:
+            parts = r.json()["candidates"][0]["content"]["parts"]
+            v = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+        except Exception:
+            continue
+        return (v.get("is_real_photo") and not v.get("looks_ai_generated")
+                and not v.get("has_non_english_text") and v.get("fits_query", True))
+    return False
+
+
+def get_photo(query: str) -> tuple[bytes, str]:
+    """A real, unused stock photo from Pixabay for `query`, as WebP bytes plus a credit line."""
+    used = set(json.loads(USED_PHOTOS.read_text())) if USED_PHOTOS.exists() else set()
+    words = query.split()
+    queries = [query, " ".join(words[:2]), words[0] + " business" if words else "small business"]
+    for q in dict.fromkeys(queries):
+        r = requests.get("https://pixabay.com/api/", params={
+            "key": clean_secret(os.environ["PIXABAY_API_KEY"]), "q": q[:100], "image_type": "photo",
+            "orientation": "horizontal", "safesearch": "true", "min_width": 1200, "per_page": 30,
+            "order": "popular"}, timeout=30)
+        r.raise_for_status()
+        checked = 0
+        for hit in r.json().get("hits", []):
+            tags = hit.get("tags", "").lower()
+            if hit["id"] in used or "ai generated" in tags or "generated" in tags or "render" in tags:
+                continue
+            raw = requests.get(hit["largeImageURL"], timeout=60).content
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+            small = io.BytesIO()
+            img.copy().resize((768, int(768 * img.height / img.width))).save(small, "JPEG", quality=80)
+            checked += 1
+            if not photo_ok(small.getvalue(), q):
+                if checked >= 6:
+                    break
+                continue
+            w, h = img.size
+            target_h = int(w * 9 / 16)
+            if h > target_h:
+                top = (h - target_h) // 2
+                img = img.crop((0, top, w, top + target_h))
+            img.thumbnail((1280, 1280))
+            out = io.BytesIO()
+            img.save(out, "WEBP", quality=82, method=6)
+            used.add(hit["id"])
+            USED_PHOTOS.write_text(json.dumps(sorted(used)))
+            return out.getvalue(), f"Photo: {hit.get('user', 'Pixabay')} / Pixabay"
+    raise RuntimeError(f"No suitable real photo found for '{query}'")
+
+
+def photo_figure(url: str, alt: str, credit: str) -> str:
+    return (f'<figure class="wp-block-image size-large"><img src="{url}" alt="{alt}" width="1200" '
+            f'loading="lazy"/><figcaption class="wp-element-caption">{credit}</figcaption></figure>')
+
+
+QUERY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"],
+                "properties": {"query": {"type": "string"}}}
+
+
+def photo_query(text: str) -> str:
+    return llm_json("You turn descriptions into stock photo searches.", f"""Give a 2-4 word English
+stock-photo search query for a real photograph that fits this (concrete scene, people or objects,
+no abstract words): {text}""", QUERY_SCHEMA)["query"]
 
 
 # --------------------------------------------------------------------------- quality gate
@@ -510,13 +577,12 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
     content = post["content_html"]
     featured = None
     try:  # images are nice to have: never miss a day because the image service failed
-        feat_bytes = generate_image(post["featured_image_prompt"])
+        feat_bytes, _ = get_photo(post["featured_image_prompt"])
         featured = upload_image(feat_bytes, f"{post['slug']}.webp", post["featured_image_alt"], post["title"])
         for i, im in enumerate(post["inline_images"], 1):
-            media = upload_image(generate_image(im["prompt"]), f"{post['slug']}-{i}.webp", im["alt"], im["alt"])
-            figure = (f'<figure class="wp-block-image size-large"><img src="{media["source_url"]}" '
-                      f'alt="{im["alt"]}" width="1200" loading="lazy"/></figure>')
-            content = content.replace(im["placeholder"], figure)
+            data, credit = get_photo(im["prompt"])
+            media = upload_image(data, f"{post['slug']}-{i}.webp", im["alt"], im["alt"])
+            content = content.replace(im["placeholder"], photo_figure(media["source_url"], im["alt"], credit))
     except Exception as e:
         print(f"WARNING: images skipped for this post: {e}", file=sys.stderr)
     content = re.sub(r"<!--IMG\d-->", "", content) + "\n" + faq_html(post["faqs"])
@@ -548,22 +614,48 @@ def publish(kw: dict, rows: list[dict], publish_date: dt.date) -> None:
 
 
 def backfill_featured_images(limit: int = 3) -> None:
-    """Give scheduled posts that were saved without an image (image service was down) a featured image."""
+    """Give posts that were saved without an image a featured photo."""
     try:
         posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 30,
                                            "_fields": "id,slug,title,featured_media"}).json()
         for p in [p for p in posts if not p.get("featured_media")][:limit]:
             title = re.sub(r"<[^>]+>", "", p["title"]["rendered"])
-            img = generate_image(f"Professional editorial photo for a small-business marketing blog post titled "
-                                 f"'{title}', Indian small business owner context")
-            media = upload_image(img, f"{p['slug']}.webp", title, title)
+            data, _ = get_photo(photo_query(title))
+            media = upload_image(data, f"{p['slug']}.webp", title, title)
             wp("POST", f"posts/{p['id']}", json={"featured_media": media["id"]})
             print(f"Backfilled featured image for post {p['id']}")
     except Exception as e:
         print(f"WARNING: image backfill skipped: {e}", file=sys.stderr)
 
 
+def replace_all_images() -> None:
+    """One-off: swap every featured and inline image on blog posts for real Pixabay photos."""
+    posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 50, "context": "edit",
+                                       "_fields": "id,slug,title,content"}).json()
+    for p in posts:
+        if p["slug"] == "hello-world":
+            continue
+        title = p["title"]["raw"]
+        content = p["content"]["raw"]
+        try:
+            data, _ = get_photo(photo_query(title))
+            featured = upload_image(data, f"{p['slug']}-photo.webp", title, title)
+            figures = re.findall(r'<figure class="wp-block-image[^"]*">.*?</figure>', content, re.S)
+            for i, fig in enumerate(figures, 1):
+                alt = (re.search(r'alt="([^"]*)"', fig) or [None, title])[1]
+                data, credit = get_photo(photo_query(alt))
+                media = upload_image(data, f"{p['slug']}-photo-{i}.webp", alt, alt)
+                content = content.replace(fig, photo_figure(media["source_url"], alt, credit))
+            wp("POST", f"posts/{p['id']}", json={"featured_media": featured["id"], "content": content})
+            print(f"Replaced images on post {p['id']} ({len(figures)} inline)")
+        except Exception as e:
+            print(f"WARNING: could not replace images on post {p['id']}: {e}", file=sys.stderr)
+
+
 def main() -> int:
+    if os.environ.get("REPLACE_IMAGES") == "true":
+        replace_all_images()
+        return 0
     rows = load_keywords()
     if sum(r["status"] == "pending" for r in rows) < MIN_PENDING:
         research_new_keywords(rows)

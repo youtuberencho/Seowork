@@ -5,7 +5,7 @@ Roz thenextwork.in par ek SEO blog post apne aap schedule aur publish karta hai.
 | Kaam | Tool | Kharcha |
 |---|---|---|
 | Blog likhna, keywords chunna | Google Gemini API (free tier) | Free |
-| Images | Cloudflare Workers AI, FLUX model (free 10,000 neurons/din, ek image lagbhag 60) | Free |
+| Images | Pixabay ki asli photos (free API key), Gemini check karta hai ki photo AI jaisi na lage aur text sirf English me ho | Free |
 | Research | DuckDuckGo results + Google autocomplete | Free |
 | Roz chalana | GitHub Actions (private repo me 2,000 min/mahina free, hamein ~300 chahiye) | Free |
 | Posting | WordPress REST API + Yoast | Free |
@@ -25,9 +25,9 @@ Roz thenextwork.in par ek SEO blog post apne aap schedule aur publish karta hai.
 ## Setup (ek baar)
 1. **WordPress:** Editor user + Application Password (ho gaya). WPCode plugin me `wordpress/yoast-rest-fields.php` ka snippet "Run everywhere" par activate.
 2. **Gemini key:** aistudio.google.com → Get API key → Create API key (billing mat jodna, tab free rahega).
-3. **Cloudflare:** dash.cloudflare.com par free account → Workers AI → "Use REST API" → Account ID copy karo aur "Create a Workers AI API Token" se token banao.
+3. **Pixabay:** pixabay.com par free account → pixabay.com/api/docs/ par apni API key dikhegi.
 4. **GitHub repo → Settings → Secrets and variables → Actions → New repository secret:**
-   `GEMINI_API_KEY`, `CF_ACCOUNT_ID`, `CF_API_TOKEN`, `WP_USER` (WordPress username), `WP_APP_PASSWORD`
+   `GEMINI_API_KEY`, `PIXABAY_API_KEY`, `WP_USER` (WordPress username), `WP_APP_PASSWORD`
 5. Actions tab → "Daily SEO blog" → Run workflow.
 
 ## Roz kuch karne ki zaroorat nahi

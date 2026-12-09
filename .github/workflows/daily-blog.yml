@@ -4,7 +4,12 @@ on:
   schedule:
     - cron: "30 0 * * *"   # 06:00 IST every day
     - cron: "30 12 * * *"  # 18:00 IST backup run (fills any gap the morning run missed)
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      replace_images:
+        description: "Replace all images on existing posts with real photos"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,8 +31,8 @@ jobs:
       - name: Fill the blog schedule
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          REPLACE_IMAGES: ${{ inputs.replace_images }}
           WP_URL: ${{ vars.WP_URL || 'https://thenextwork.in' }}
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
@@ -39,5 +44,5 @@ jobs:
         run: |
           git config user.name "seo-autopilot"
           git config user.email "seo-autopilot@users.noreply.github.com"
-          git add keywords.csv published.json
+          git add keywords.csv published.json used_photos.json 2>/dev/null || git add keywords.csv published.json
           git diff --cached --quiet || (git commit -m "Update blog schedule progress" && git push)
