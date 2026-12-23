@@ -82,9 +82,14 @@ def llm_json(system: str, prompt: str, schema: dict) -> dict:
     last_err = None
     for model in GEMINI_MODELS:
         for attempt in range(3):
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                headers={"x-goog-api-key": clean_secret(os.environ["GEMINI_API_KEY"])}, json=body, timeout=600)
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": clean_secret(os.environ["GEMINI_API_KEY"])}, json=body, timeout=300)
+            except (requests.Timeout, requests.ConnectionError) as e:
+                last_err = f"{model}: {e}"
+                time.sleep(15)
+                continue
             if r.status_code in (429, 500, 503):
                 last_err = f"{model}: {r.status_code} {r.text[:200]}"
                 time.sleep(20 * (attempt + 1))
@@ -397,9 +402,13 @@ clearly looks Western or non-Indian (e.g. American/European streets, snow, weste
 Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
     for model in GEMINI_MODELS:
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                          headers={"x-goog-api-key": clean_secret(os.environ["GEMINI_API_KEY"])},
-                          json=body, timeout=120)
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                              headers={"x-goog-api-key": clean_secret(os.environ["GEMINI_API_KEY"])},
+                              json=body, timeout=120)
+        except (requests.Timeout, requests.ConnectionError):
+            time.sleep(10)
+            continue
         if r.status_code != 200:
             time.sleep(5)
             continue
