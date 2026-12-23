@@ -195,7 +195,19 @@ names, reviews, awards or results. Only cite a statistic if it appears in the re
 given to you, and list that source URL; otherwise describe things qualitatively. No keyword stuffing, no filler, no fluff intros.
 
 Writing rules:
-- Language: simple, clear English that Indian and Gulf small-business owners understand.
+- VOICE: write like an experienced person from our Aligarh agency talking to a shop owner over chai.
+  Very simple, easy English (class 8 reading level). Short sentences, mixed with a few longer ones.
+  Use "you" and "we". Give real-life Indian examples (a sweet shop on Railway Road, a coaching
+  centre near AMU, a lock maker, a salon owner). Say things plainly; it is fine to say "honestly"
+  or "here is the thing" once in a while. Every post must feel unique, not like a template.
+- NEVER use these AI-sounding words and phrases: delve, landscape, realm, tapestry, navigate,
+  unlock, unleash, elevate, empower, seamless, robust, leverage, harness, game-changer,
+  cutting-edge, ever-evolving, in today's digital age, in today's fast-paced world, it is
+  important to note, in conclusion, furthermore, moreover, ultimately, comprehensive guide,
+  ultimate guide, look no further, whether you are, embark, journey, crucial, pivotal, paramount,
+  vibrant, bustling, testament, boasts. No em dashes. No exclamation marks in headings.
+- Titles: plain and specific, like a real person would write (no "Ultimate", "Complete",
+  "Comprehensive", "Everything You Need to Know").
 - 1,300-2,000 words. One H1 is the WordPress title, so content_html starts with an intro <p>
   and uses <h2>/<h3>, short paragraphs, bullet lists, and at least one table or checklist.
 - Focus keyphrase: in the SEO title (near the start), first 100 words, one H2, slug and meta
@@ -359,11 +371,15 @@ def clean_secret(value: str) -> str:
 
 USED_PHOTOS = ROOT / "used_photos.json"
 PHOTO_CHECK_SCHEMA = {"type": "object", "additionalProperties": False,
-                      "required": ["looks_ai_generated", "has_non_english_text", "is_real_photo", "fits_query"],
+                      "required": ["looks_ai_generated", "has_non_english_text", "is_real_photo", "fits_query",
+                                   "has_people", "people_look_indian", "setting_looks_foreign"],
                       "properties": {"looks_ai_generated": {"type": "boolean"},
                                      "has_non_english_text": {"type": "boolean"},
                                      "is_real_photo": {"type": "boolean"},
-                                     "fits_query": {"type": "boolean"}}}
+                                     "fits_query": {"type": "boolean"},
+                                     "has_people": {"type": "boolean"},
+                                     "people_look_indian": {"type": "boolean"},
+                                     "setting_looks_foreign": {"type": "boolean"}}}
 
 
 def photo_ok(jpeg: bytes, query: str) -> bool:
@@ -374,7 +390,11 @@ def photo_ok(jpeg: bytes, query: str) -> bool:
 Answer strictly. looks_ai_generated: true if it shows any sign of AI generation (waxy skin, odd hands,
 garbled text, too-perfect CGI look). has_non_english_text: true if any visible writing is not English.
 is_real_photo: true only for a genuine camera photograph (not illustration, 3D render or vector).
-fits_query: true if it reasonably matches the query. Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
+fits_query: true if it reasonably matches the query. This is for an India-based company, so:
+has_people: true if any person is visible. people_look_indian: true if the visible people look Indian /
+South Asian (false if they look Western, East Asian or other). setting_looks_foreign: true if the place
+clearly looks Western or non-Indian (e.g. American/European streets, snow, western signage).
+Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
     for model in GEMINI_MODELS:
         r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -388,8 +408,9 @@ fits_query: true if it reasonably matches the query. Return only JSON: {json.dum
             v = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
         except Exception:
             continue
-        return (v.get("is_real_photo") and not v.get("looks_ai_generated")
-                and not v.get("has_non_english_text") and v.get("fits_query", True))
+        indian_ok = (not v.get("has_people") or v.get("people_look_indian")) and not v.get("setting_looks_foreign")
+        return bool(v.get("is_real_photo") and not v.get("looks_ai_generated")
+                    and not v.get("has_non_english_text") and v.get("fits_query", True) and indian_ok)
     return False
 
 
@@ -409,8 +430,10 @@ def http_get(url: str, **kw) -> requests.Response:
 def get_photo(query: str) -> tuple[bytes, str]:
     """A real, unused stock photo from Pixabay for `query`, as WebP bytes plus a credit line."""
     used = set(json.loads(USED_PHOTOS.read_text())) if USED_PHOTOS.exists() else set()
-    words = query.split()
-    queries = [query, " ".join(words[:2]), words[0] + " business" if words else "small business"]
+    q0 = query if "india" in query.lower() else f"indian {query}"
+    words = [w for w in query.split() if w.lower() not in ("indian", "india")]
+    queries = [q0, "indian " + " ".join(words[:2]), "indian " + (words[0] if words else "business"),
+               "indian business", "india shop", "indian office"]
     for q in dict.fromkeys(queries):
         r = http_get("https://pixabay.com/api/", params={
             "key": clean_secret(os.environ["PIXABAY_API_KEY"]), "q": q[:100], "image_type": "photo",
@@ -428,7 +451,7 @@ def get_photo(query: str) -> tuple[bytes, str]:
             img.copy().resize((768, int(768 * img.height / img.width))).save(small, "JPEG", quality=80)
             checked += 1
             if not photo_ok(small.getvalue(), q):
-                if checked >= 6:
+                if checked >= 8:
                     break
                 continue
             w, h = img.size
@@ -566,6 +589,36 @@ def quality_problems(post: dict) -> list[str]:
     return p
 
 
+AI_WORDS = ["delve", "landscape", "realm", "tapestry", "navigate", "unlock", "unleash", "elevate",
+            "empower", "seamless", "robust", "leverage", "harness", "game-changer", "game changer",
+            "cutting-edge", "ever-evolving", "digital age", "fast-paced", "it is important to note",
+            "in conclusion", "furthermore", "moreover", "ultimately", "comprehensive", "ultimate guide",
+            "look no further", "embark", "journey", "crucial", "pivotal", "paramount", "vibrant",
+            "bustling", "testament", "boasts"]
+
+
+def ai_words_in(html: str) -> list[str]:
+    text = re.sub(r"<[^>]+>", " ", html).lower()
+    return [w for w in AI_WORDS if re.search(rf"\b{re.escape(w)}\b", text)]
+
+
+def tidy(html: str) -> str:
+    return html.replace(" — ", ", ").replace("—", ", ").replace(" – ", " - ")
+
+
+def humanize_html(html: str, context: str) -> str:
+    """Rewrite one chunk of a post in the human VOICE, keeping links, images and facts."""
+    out = llm_json(WRITER_SYSTEM, f"""Rewrite this part of a blog post so it reads like a real person from
+our agency wrote it, following the VOICE rules exactly. Keep the same meaning, facts, headings level
+(<h2>/<h3>), every <a href> link (same URL), and every <figure>...</figure> block exactly as it is.
+Keep lists/tables where useful. Similar length (do not shorten much). Return the rewritten html.
+Post context: {context}
+
+HTML:
+{html}""", SECTION_SCHEMA)["html"]
+    return tidy(out)
+
+
 PLAN_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["title", "seo_title", "meta_description", "slug", "focus_keyphrase", "excerpt",
@@ -607,14 +660,15 @@ around this topic; cover the real questions behind the related searches and what
 Return:
 - all SEO fields (seo_title max 60 chars with the keyphrase near the start; meta_description
   140-155 chars that contains the exact focus keyphrase; slug; tags; one category name)
-- intro_html: 2 short <p> paragraphs (90-130 words) that use the exact focus keyphrase in the first sentence
+- intro_html: 2 short <p> paragraphs (90-130 words) in the VOICE style that use the exact focus
+  keyphrase in the first sentence and start with a real-life situation, not a generic statement
 - sections: 6-8 H2 sections in a logical order. The last section is "How The Nextwork can help".
   Each brief says exactly what the section must cover (points, examples, checklist or table).
   One H2 contains the focus keyphrase.
 - 4-6 FAQs, image prompts and alt texts, 1-2 inline_images with placeholders <!--IMG1-->, <!--IMG2-->
 - sources: URLs from the research notes you relied on (may be empty).""", PLAN_SCHEMA)
 
-    html_parts = [plan["intro_html"]]
+    html_parts = [tidy(plan["intro_html"])]
     used_links: set[str] = set()
     n = len(plan["sections"])
     for i, sec in enumerate(plan["sections"]):
@@ -633,10 +687,14 @@ Write the section: <h2>{sec['h2']}</h2>
 It must cover: {sec['brief']}
 
 Rules: return html starting with that <h2>. 230-320 words. Use <p>, <h3>, <ul>/<ol>, or a <table> where it helps.
+Follow the VOICE rules: simple words, short sentences, a real Indian example, no AI-sounding words.
 Concrete, practical and specific to {kw['location']}; no repetition of other sections; no filler.
 Add at most one natural internal link from the allowed list, preferring ones not used yet
 (already used: {', '.join(sorted(used_links)) or 'none'}). {img} {cta}""", SECTION_SCHEMA)
-        html_parts.append(part["html"])
+        html = tidy(part["html"])
+        if len(ai_words_in(html)) >= 2:
+            html = humanize_html(html, plan["title"])
+        html_parts.append(html)
         used_links.update(re.findall(rf'href="({re.escape(WP_URL)}[^"]*)"', part["html"]))
         time.sleep(4)  # stay under free-tier requests-per-minute
 
@@ -741,12 +799,12 @@ def replace_all_images() -> None:
         content = p["content"]["raw"]
         try:
             data, _ = get_photo(photo_query(title))
-            featured = upload_image(data, f"{p['slug']}-photo.webp", title, title)
+            featured = upload_image(title_image(data, title), f"{p['slug']}-in.webp", title, title)
             figures = re.findall(r'<figure class="wp-block-image[^"]*">.*?</figure>', content, re.S)
             for i, fig in enumerate(figures, 1):
                 alt = (re.search(r'alt="([^"]*)"', fig) or [None, title])[1]
                 data, credit = get_photo(photo_query(alt))
-                media = upload_image(data, f"{p['slug']}-photo-{i}.webp", alt, alt)
+                media = upload_image(data, f"{p['slug']}-in-{i}.webp", alt, alt)
                 content = content.replace(fig, photo_figure(media["source_url"], alt, credit))
             wp("POST", f"posts/{p['id']}", json={"featured_media": featured["id"], "content": content})
             print(f"Replaced images on post {p['id']} ({len(figures)} inline)")
@@ -756,9 +814,51 @@ def replace_all_images() -> None:
             print(f"WARNING: could not replace images on post {p['id']}: {e}", file=sys.stderr)
 
 
+def humanize_existing_posts() -> None:
+    """One-off: rewrite the body of every existing post in the human VOICE (links, images, FAQ kept)."""
+    done_file = ROOT / "humanized_posts.json"
+    done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
+    posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 50, "context": "edit",
+                                       "_fields": "id,slug,title,content"}).json()
+    for p in posts:
+        if p["slug"] == "hello-world" or p["id"] in done:
+            continue
+        raw = p["content"]["raw"]
+        marker = "<h2>Frequently asked questions</h2>"
+        body, faq = (raw.split(marker, 1) + [""])[:2] if marker in raw else (raw, "")
+        chunks = re.split(r"(?=<h2[ >])", body)
+        try:
+            new_chunks = []
+            for chunk in chunks:
+                if not chunk.strip():
+                    continue
+                new_chunks.append(humanize_html(chunk, p["title"]["raw"]))
+                time.sleep(4)
+            new_body = "\n".join(new_chunks)
+            if len(re.sub(r"<[^>]+>", " ", new_body).split()) < 0.7 * len(re.sub(r"<[^>]+>", " ", body).split()):
+                raise RuntimeError("rewrite came out too short")
+            content = new_body + ("\n" + marker + faq if faq else "")
+            update = {"content": content}
+            title = p["title"]["raw"]
+            if re.search(r"ultimate|complete|comprehensive|everything you need", title, re.I):
+                update["title"] = llm_json(WRITER_SYSTEM, f"""Rewrite this blog title so it sounds plain and
+human (no Ultimate/Complete/Comprehensive), keeps the main keyword words, max 70 characters.
+Title: {title}""", {"type": "object", "additionalProperties": False, "required": ["query"],
+                    "properties": {"query": {"type": "string"}}})["query"].strip().strip('"')
+            wp("POST", f"posts/{p['id']}", json=update)
+            done.add(p["id"])
+            done_file.write_text(json.dumps(sorted(done)))
+            print(f"Humanized post {p['id']}")
+        except Exception as e:
+            print(f"WARNING: could not humanize post {p['id']}: {e}", file=sys.stderr)
+
+
 def main() -> int:
+    if os.environ.get("HUMANIZE_POSTS") == "true":
+        humanize_existing_posts()
     if os.environ.get("REPLACE_IMAGES") == "true":
         replace_all_images()
+    if os.environ.get("HUMANIZE_POSTS") == "true" or os.environ.get("REPLACE_IMAGES") == "true":
         return 0
     if os.environ.get("TITLE_IMAGES") == "true":
         retitle_featured_images()

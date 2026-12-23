@@ -1,0 +1,16 @@
+/* The Nextwork - light theme for single blog posts only (paste in WPCode as a CSS Snippet, Site Wide Header) */
+body.single-post{background:#ffffff !important;color:#1a1a1a !important;color-scheme:light}
+body.single-post .nw-header{background:#0f181f !important}
+body.single-post #nw-main,body.single-post .nw-page{background:#ffffff !important;color:#1a1a1a !important}
+body.single-post .nw-page h1,body.single-post .nw-page h2,body.single-post .nw-page h3,body.single-post .nw-page h4,
+body.single-post .nw-page p,body.single-post .nw-page li,body.single-post .nw-page td,body.single-post .nw-page th,
+body.single-post .nw-page strong,body.single-post .nw-page span,body.single-post .nw-page label{color:#111111 !important}
+body.single-post .nw-page .nw-kick{color:#025b67 !important}
+body.single-post .nw-page a{color:#025b67 !important;text-decoration:underline}
+body.single-post .nw-page figcaption{color:#666666 !important;font-size:13px}
+body.single-post .nw-page table{border-collapse:collapse;width:100%}
+body.single-post .nw-page th,body.single-post .nw-page td{border:1px solid #dddddd;padding:10px}
+body.single-post .nw-page th{background:#f3f6f7 !important}
+body.single-post .nw-page blockquote{border-left:4px solid #025b67;background:#f6f8f9;padding:12px 18px}
+body.single-post .nw-page input,body.single-post .nw-page textarea{background:#ffffff !important;color:#111111 !important;border:1px solid #cccccc !important}
+body.single-post .nw-page .comment-metadata a,body.single-post .nw-page .comment-meta{color:#555555 !important}
