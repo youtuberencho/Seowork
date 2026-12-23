@@ -203,8 +203,11 @@ Writing rules:
 - VOICE: write like an experienced person from our Aligarh agency talking to a shop owner over chai.
   Very simple, easy English (class 8 reading level). Short sentences, mixed with a few longer ones.
   Use "you" and "we". Give real-life Indian examples (a sweet shop on Railway Road, a coaching
-  centre near AMU, a lock maker, a salon owner). Say things plainly; it is fine to say "honestly"
-  or "here is the thing" once in a while. Every post must feel unique, not like a template.
+  centre near AMU, a lock maker, a salon owner). Say things plainly. Do not use filler openers like
+  "honestly", "here is the thing", "let's be real", "simple as that", "the truth is".
+  Every post must feel unique, not like a template.
+- Only the closing section has a call to action. Elsewhere, internal links sit naturally inside
+  a sentence; never write "check out our ..." or "contact us today" in the middle of the post.
 - NEVER use these AI-sounding words and phrases: delve, landscape, realm, tapestry, navigate,
   unlock, unleash, elevate, empower, seamless, robust, leverage, harness, game-changer,
   cutting-edge, ever-evolving, in today's digital age, in today's fast-paced world, it is
@@ -615,6 +618,38 @@ def tidy(html: str) -> str:
     return html.replace(" — ", ", ").replace("—", ", ").replace(" – ", " - ")
 
 
+FILLERS = [r"Honestly,\s*", r"Here(?: is|'s|&#8217;s) the thing[:,.]\s*", r"Let(?:'s|&#8217;s) be real[:,.]\s*",
+           r"The truth is,?\s*", r"Simple as that\.\s*", r"To be honest,\s*"]
+
+
+def cleanup_html(html: str) -> str:
+    """Remove repeated AI-ish filler and keep only the last mid-post 'check out our' style CTA."""
+    for pat in FILLERS:
+        html = re.sub(pat, "", html, flags=re.I)
+    # capitalise sentence starts left lower-case after removing an opener
+    html = re.sub(r"(<p>|<li>|[.!?]\s)([a-z])", lambda m: m.group(1) + m.group(2).upper(), html)
+    ctas = list(re.finditer(r"[^.>]*\b(?:check out our|contact us today|get in touch with us today)\b[^.<]*(?:<a[^>]*>[^<]*</a>[^.<]*)?\.\s*",
+                            html, re.I))
+    for m in reversed(ctas[:-1]):
+        html = html[:m.start()] + html[m.end():]
+    # restore a missing space between sentences in text (not inside tags or URLs)
+    html = re.sub(r">([^<]+)<", lambda m: ">" + re.sub(r"([a-z]{2}[.!?])([A-Z])", r"\1 \2", m.group(1)) + "<", html)
+    return html
+
+
+def cleanup_existing_posts() -> None:
+    posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 50, "context": "edit",
+                                       "_fields": "id,slug,content"}).json()
+    for p in posts:
+        if p["slug"] == "hello-world":
+            continue
+        raw = p["content"]["raw"]
+        new = cleanup_html(raw)
+        if new != raw:
+            wp("POST", f"posts/{p['id']}", json={"content": new})
+            print(f"Cleaned filler in post {p['id']}")
+
+
 def humanize_html(html: str, context: str) -> str:
     """Rewrite one chunk of a post in the human VOICE, keeping links, images and facts."""
     out = llm_json(WRITER_SYSTEM, f"""Rewrite this part of a blog post so it reads like a real person from
@@ -708,7 +743,7 @@ Add at most one natural internal link from the allowed list, preferring ones not
         time.sleep(4)  # stay under free-tier requests-per-minute
 
     post = {k: plan[k] for k in POST_SCHEMA["required"] if k in plan}
-    post["content_html"] = "\n".join(html_parts)
+    post["content_html"] = cleanup_html("\n".join(html_parts))
     kp = post["focus_keyphrase"].lower()
     if kp not in post["meta_description"].lower():  # repair in code instead of another model call
         post["meta_description"] = (post["focus_keyphrase"][:1].upper() + post["focus_keyphrase"][1:] + ": " + post["meta_description"])[:155]
@@ -865,6 +900,7 @@ Title: {title}""", {"type": "object", "additionalProperties": False, "required":
 def main() -> int:
     if os.environ.get("HUMANIZE_POSTS") == "true":
         humanize_existing_posts()
+        cleanup_existing_posts()
     if os.environ.get("REPLACE_IMAGES") == "true":
         replace_all_images()
     if os.environ.get("HUMANIZE_POSTS") == "true" or os.environ.get("REPLACE_IMAGES") == "true":
