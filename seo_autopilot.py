@@ -633,7 +633,7 @@ def cleanup_html(html: str) -> str:
     for m in reversed(ctas[:-1]):
         html = html[:m.start()] + html[m.end():]
     # restore a missing space between sentences in text (not inside tags or URLs)
-    html = re.sub(r">([^<]+)<", lambda m: ">" + re.sub(r"([a-z]{2}[.!?])([A-Z])", r"\1 \2", m.group(1)) + "<", html)
+    html = re.sub(r">([^<]+)<", lambda m: ">" + re.sub(r"([A-Za-z]{2}[.!?])([A-Z])", r"\1 \2", m.group(1)) + "<", html)
     return html
 
 
