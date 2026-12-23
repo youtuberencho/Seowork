@@ -8,8 +8,11 @@ jobs:
           curl -sL "https://thenextwork.in/?p=22&nocache=$RANDOM" -o page.html
           echo "== BODY"; grep -o '<body[^>]*>' page.html
           echo "== TAGS"; grep -oE '<(main|article|header|footer|section|div)[^>]*(id|class)="[^"]*"[^>]*>' page.html | head -60
-          echo "== CSS LINKS"; grep -oE '<link[^>]+stylesheet[^>]*>' page.html | grep -oE 'href="[^"]+"'
-          echo "== INLINE STYLE"; grep -oE '<style[^>]*>' page.html
-          for u in $(grep -oE '<link[^>]+stylesheet[^>]*>' page.html | grep -oE 'href="[^"]+the-nextwork[^"]+"' | cut -d'"' -f2); do
-            echo "== THEME CSS $u"; curl -sL "$u" | tr '}' '\n' | grep -iE 'background|color:' | head -80
+          set +e
+          echo "== CSS"; grep -oE 'https?://[^"'"'"' ]+\.css[^"'"'"' ]*' page.html | sort -u
+          echo "== ENTRY HTML"; grep -n 'nw-entry' page.html | head; sed -n "$(grep -n 'class="nw-page' page.html | head -1 | cut -d: -f1),+12p" page.html | cut -c1-600
+          for u in $(grep -oE 'https?://[^"'"'"' ]+the-nextwork[^"'"'"' ]+\.css[^"'"'"' ]*' page.html | sort -u); do
+            echo "== THEME CSS $u"; curl -sL "$u" -o t.css; wc -c t.css
+            tr '}' '\n' < t.css | grep -iE ':root|body|nw-page|nw-entry|nw-wrap|nw-main|--' | cut -c1-300 | head -120
           done
+          echo "== INLINE ROOT VARS"; grep -oE ':root\{[^}]*\}' page.html | cut -c1-1500
