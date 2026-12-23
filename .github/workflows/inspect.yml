@@ -1,0 +1,15 @@
+name: Inspect blog page
+on: workflow_dispatch
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -sL "https://thenextwork.in/?p=22&nocache=$RANDOM" -o page.html
+          echo "== BODY"; grep -o '<body[^>]*>' page.html
+          echo "== TAGS"; grep -oE '<(main|article|header|footer|section|div)[^>]*(id|class)="[^"]*"[^>]*>' page.html | head -60
+          echo "== CSS LINKS"; grep -oE '<link[^>]+stylesheet[^>]*>' page.html | grep -oE 'href="[^"]+"'
+          echo "== INLINE STYLE"; grep -oE '<style[^>]*>' page.html
+          for u in $(grep -oE '<link[^>]+stylesheet[^>]*>' page.html | grep -oE 'href="[^"]+the-nextwork[^"]+"' | cut -d'"' -f2); do
+            echo "== THEME CSS $u"; curl -sL "$u" | tr '}' '\n' | grep -iE 'background|color:' | head -80
+          done
