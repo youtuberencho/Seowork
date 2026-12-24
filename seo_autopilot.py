@@ -834,15 +834,14 @@ def backfill_featured_images(limit: int = 3) -> None:
         print(f"WARNING: image backfill skipped: {e}", file=sys.stderr)
 
 
-def replace_all_images() -> None:
+def replace_all_images(limit: int = 100) -> None:
     """One-off: swap every featured and inline image on blog posts for real Pixabay photos."""
     posts = wp("GET", "posts", params={"status": "future,publish", "per_page": 50, "context": "edit",
                                        "_fields": "id,slug,title,content"}).json()
     done_file = ROOT / "replaced_posts.json"
     done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
-    for p in posts:
-        if p["slug"] == "hello-world" or p["id"] in done:
-            continue
+    todo = [p for p in posts if p["slug"] != "hello-world" and p["id"] not in done][:limit]
+    for p in todo:
         title = p["title"]["raw"]
         content = p["content"]["raw"]
         try:
@@ -944,6 +943,7 @@ def main() -> int:
             save_keywords(rows)
     if not DRY_RUN:
         backfill_featured_images()
+        replace_all_images(limit=3)  # finish swapping any older posts to Indian photos, a few per run
     # Any failure fails the workflow so GitHub emails an alert. The buffer covers the gap.
     return 1 if failures else 0
 
