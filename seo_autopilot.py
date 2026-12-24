@@ -404,6 +404,7 @@ South Asian (false if they look Western, East Asian or other). setting_looks_for
 clearly looks Western or non-Indian (e.g. American/European streets, snow, western signage).
 Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
+    rate_limited: list[bool] = []
     for model in GEMINI_MODELS:
         try:
             r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -413,6 +414,7 @@ Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
             time.sleep(10)
             continue
         if r.status_code != 200:
+            rate_limited.append(r.status_code == 429)
             time.sleep(5)
             continue
         try:
@@ -423,6 +425,8 @@ Return only JSON: {json.dumps(PHOTO_CHECK_SCHEMA)}"""}]}],
         indian_ok = (not v.get("has_people") or v.get("people_look_indian")) and not v.get("setting_looks_foreign")
         return bool(v.get("is_real_photo") and not v.get("looks_ai_generated")
                     and not v.get("has_non_english_text") and v.get("fits_query", True) and indian_ok)
+    if rate_limited and all(rate_limited):
+        raise RuntimeError("Gemini daily free limit reached; photo checks paused until it resets")
     return False
 
 
